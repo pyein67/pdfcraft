@@ -4160,3 +4160,51 @@ fn private_new_chinese_keyboard_input_preserves_font_layout_and_saved_pixels() {
     assert_eq!(std::fs::read(path).unwrap(), original);
     println!("verified Chinese keyboard insertion/deletion and save/reopen rendering on {pages} pages");
 }
+
+#[test]
+fn inline_text_edits_commit_on_click_or_tool_switch_and_can_be_undone() {
+    for switch_tool in [false, true] {
+        let mut h = harness(1, |_| {});
+        assert!(h.state_mut().execute("edit.edit_text"));
+        h.run_steps(2);
+        let page = h.state().views[0].page_screen_rect(0).expect("on screen");
+        let text = egui::pos2(page.left() + 0.2 * page.width(), page.top() + (142.0 / 300.0) * page.height());
+        click_at(&mut h, text);
+        assert!(h.state().views[0].line_editor.is_some(), "open inline editor");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        assert!(h.state().views[0].line_editor.as_ref().unwrap().text.is_empty());
+
+        if switch_tool {
+            h.get_by_label("Select (V)").click();
+        } else {
+            click_at(&mut h, page.center_bottom() - egui::vec2(0.0, 20.0));
+        }
+        h.run_steps(5);
+
+        assert!(h.state().views[0].line_editor.is_none());
+        assert_eq!(texts_of(h.state(), 0), [""], "committed deletion");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(texts_of(h.state(), 0), ["Page 1"]);
+    }
+}
+
+#[test]
+fn inline_text_enter_inserts_a_line_and_escape_discards_the_draft() {
+    let mut h = harness(1, |_| {});
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
+    click_at(&mut h, egui::pos2(page.left() + 0.2 * page.width(), page.top() + (142.0 / 300.0) * page.height()));
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().views[0].line_editor.as_ref().expect("Enter keeps editing").text.contains('\n'));
+
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().views[0].line_editor.is_none());
+    assert_eq!(texts_of(h.state(), 0), ["Page 1"]);
+}

@@ -746,6 +746,87 @@ fn interpret(
     out
 }
 
+/// Split a positioned TJ into independent editable runs at explicit column advances.
+/// Small adjustments remain attached to their original glyphs, including kerning.
+fn editable_pieces(doc: &Document, streams: &[(Object, Vec<u8>)], fonts: &Dict) -> Pieces {
+    let pieces = Pieces::join(&streams.iter().map(|(_, data)| data.as_slice()).collect::<Vec<_>>());
+    let ops = pieces.parse().ops;
+    let is_gap = |value: &Object| value.as_f64().is_some_and(|n| n.is_finite() && n <= -3000.0);
+    fn array(op: &Op) -> Option<&Vec<Object>> {
+        op.is("TJ").then(|| op.operands.first().and_then(Object::as_array)).flatten()
+    }
+    if !ops.iter().any(|op| array(op).is_some_and(|values| values.len() > 2 && values.iter().any(is_gap))) {
+        return pieces;
+    }
+    let shown = interpret(doc, &ops, fonts, &mut HashMap::new(), &mut Carry::new(), None, true);
+    let mut patches = HashMap::new();
+    for run in shown {
+        let Some(values) = ops.get(run.op).and_then(array) else { continue };
+        if run.actual_text || !run.decodable || !matches!(run.state.render_mode, 0..=3) || !values.iter().any(is_gap) {
+            continue;
+        }
+        let Some(font) = fonts.get(&run.font).and_then(|f| doc.dict(f)) else { continue };
+        if !matches!(vertical_encoding(doc, &font), Ok(false)) {
+            continue;
+        }
+        let Some((_, metrics)) = &run.state.font else { continue };
+        let mut parts = Vec::new();
+        let show = |values| Op::new("TJ", vec![Object::Array(values)]);
+        let mut column_start = false;
+        let mut current = Vec::new();
+        let mut has_text = false;
+        for value in values {
+            if is_gap(value) && has_text {
+                parts.push(show(std::mem::take(&mut current)));
+                column_start = true;
+                has_text = false;
+            }
+            if let Object::String(string) = value {
+                // Some producers pad numeric columns with space glyphs after the tab stop.
+                // Advance by their exact widths without including the padding in the edit box.
+                let mut prefix = 0usize;
+                if column_start && run.state.size > 0.0 {
+                    for (code, len) in metrics.codes(&string.bytes) {
+                        if !metrics.text_of(code).is_some_and(|t| t.chars().all(char::is_whitespace)) {
+                            break;
+                        }
+                        let spacing = if metrics.is_space(code, len) { run.state.word_spacing } else { 0.0 };
+                        let advance = -1000.0 * (metrics.width(code) + (run.state.char_spacing + spacing) / run.state.size);
+                        if !advance.is_finite() {
+                            break;
+                        }
+                        current.push(Object::Real(advance));
+                        prefix = prefix.saturating_add(len);
+                    }
+                }
+                if let Some(bytes) = string.bytes.get(prefix..).filter(|bytes| !bytes.is_empty()) {
+                    if column_start {
+                        if !current.is_empty() {
+                            parts.push(show(std::mem::take(&mut current)));
+                        }
+                        column_start = false;
+                    }
+                    current.push(Object::String(PdfString::literal(bytes.to_vec())));
+                    has_text = true;
+                }
+            } else {
+                current.push(value.clone());
+            }
+        }
+        if !current.is_empty() {
+            parts.push(show(current));
+        }
+        if parts.len() > 1 {
+            patches.insert(run.op, parts);
+        }
+    }
+    if patches.is_empty() {
+        return pieces;
+    }
+    let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
+    Pieces::join(&data)
+}
+
 /// The lines of text on a page (0-based), in content order.
 pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
     let p = page_dict(doc, page)?;
@@ -756,7 +837,7 @@ pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditErro
     let mut carry = Carry::new();
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
-    let pieces = Pieces::join(&content_streams(doc, &p.dict).into_iter().map(|(_, d)| d).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &content_streams(doc, &p.dict), &fonts_res);
     let ops = pieces.parse().ops;
     let shown = interpret(doc, &ops, &fonts_res, &mut cache, &mut carry, None, true);
     let mut last: Option<(usize, usize, f64, f64, f64)> = None; // (piece, bt, baseline, end_x, size)
@@ -782,7 +863,7 @@ pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditErro
                         (s.size - l.size).abs() < 0.01 && s.bold == l.bold && s.italic == l.italic && fill_color(&s.state.fill) == l.color
                     }))
                 && (s.baseline - base).abs() < size * 0.3
-                && s.start_x > end - size
+                && s.start_x > end - size * if bt == s.bt { 1.0 } else { 0.2 }
                 && s.start_x - end < size * if bt == s.bt { 3.0 } else { 1.5 }
                 // An OCR layer is one text object over the whole scan: its words continue a line
                 // only across a word space, not across a table cell or a tab stop.
@@ -1223,7 +1304,7 @@ fn type3_font(
     // Each unique character once, in order of first appearance.
     let mut chars = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for ch in text.chars() {
+    for ch in text.chars().filter(|&ch| ch != '\n') {
         if seen.insert(ch) {
             chars.push(ch);
         }
@@ -1420,7 +1501,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict);
-    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &streams, &fonts_res);
     let ops = pieces.parse().ops;
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
@@ -1491,7 +1572,8 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     }
     // Rebuild: the line's first operator becomes the replacement, its others go. Copies of the
     // line drawn on the same baseline go too, so the replacement is all that shows.
-    let drops = coincident_ops(&lines, &[&target]);
+    let mut drops = coincident_ops(&lines, &[&target]);
+    drops.extend(target.ops.iter().copied());
     let new_data = splice(&pieces, &ops, |i| if i == first { (std::mem::take(&mut replacement), false) } else { (Vec::new(), !drops.contains(&i)) });
     let contents = rewritten_contents(doc, &streams, new_data);
     let page_ref = p.obj;
@@ -1515,27 +1597,29 @@ fn font_size_before(ops: &[Op], at: usize) -> Option<f64> {
 /// Operators of every line that is another drawing of one of `targets` (fake bold, an invisible
 /// text layer). A surviving copy would show the old text under the replacement.
 ///
-/// A copy overlaps a target by more than half the smaller box and sits on the same baseline
-/// (within the tolerance that joins showing operators onto one line). A neighbouring line can
-/// share box area when the leading is tighter than the font's ascent plus descent; its baseline
-/// is farther away, so it stays.
+/// Text identity and comparable geometry are both required. A table border can be drawn
+/// as glyphs and enclose an unrelated cell value on the very same baseline.
 fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::collections::HashSet<usize> {
-    let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
     let mut drop = std::collections::HashSet::new();
     for line in lines {
-        let copy = targets.iter().any(|target| overlaps_half(line.rect, target.rect, area) && on_same_baseline(line, target));
-        if copy {
+        if targets.iter().any(|target| {
+            std::ptr::eq(line, *target)
+                || (line.text.trim() == target.text.trim()
+                    && regions::same_plane(line, target)
+                    && on_same_baseline(line, target)
+                    && overlaps_majority(line.rect, target.rect))
+        }) {
             drop.extend(line.ops.iter().copied());
         }
     }
     drop
 }
 
-fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bool {
+fn overlaps_majority(a: [f64; 4], b: [f64; 4]) -> bool {
     let ix = (b[2].min(a[2]) - b[0].max(a[0])).max(0.0);
     let iy = (b[3].min(a[3]) - b[1].max(a[1])).max(0.0);
-    let small = area(b).min(area(a));
-    small > 0.0 && ix * iy / small > 0.5
+    let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
+    ix * iy > 0.5 * area(a).max(area(b))
 }
 
 /// Perpendicular distance between baselines, in user space. Horizontal text compares height;
@@ -1564,24 +1648,33 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
     let blocks = group_blocks(&lines);
     let target = blocks.get(block).ok_or_else(|| EditError::Invalid("the paragraph no longer exists".into()))?;
     let targets: Vec<&TextLine> = target.lines.iter().filter_map(|i| lines.get(*i)).collect();
-    let mut drops = coincident_ops(&lines, &targets);
-    drops.extend(target.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()));
+    let drops = coincident_ops(&lines, &targets);
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let fonts = res.get(b"Font").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict);
-    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &streams, &fonts);
     let ops = pieces.parse().ops;
-    let shown = interpret(doc, &ops, &fonts, &mut HashMap::new(), &mut Carry::new(), None, false);
+    let mut patches = glyphless_shows(doc, &ops, &fonts, &drops)?;
+    let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
+    let contents = rewritten_contents(doc, &streams, data);
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
+/// Erase only the displayed glyphs. Preserve the cursor advance and the spacing side
+/// effects of the quote operators for any unselected text that follows.
+fn glyphless_shows(doc: &Document, ops: &[Op], fonts: &Dict, drops: &std::collections::HashSet<usize>) -> Result<HashMap<usize, Vec<Op>>, EditError> {
+    let shown = interpret(doc, ops, fonts, &mut HashMap::new(), &mut Carry::new(), None, false);
     let mut patches = HashMap::new();
     for s in shown.into_iter().filter(|s| drops.contains(&s.op)) {
         if s.state.render_mode >= 4 {
-            return Err(EditError::Invalid("text used as a clipping path cannot be previewed for editing".into()));
+            return Err(EditError::Invalid("text used as a clipping path cannot be edited".into()));
         }
         let denominator = s.state.size * s.state.scale;
         let adjustment = if denominator != 0.0 { -1000.0 * s.advance / denominator } else { 0.0 };
         if !adjustment.is_finite() || (denominator == 0.0 && s.advance != 0.0) {
-            return Err(EditError::Invalid("the paragraph's text advance cannot be previewed".into()));
+            return Err(EditError::Invalid("the paragraph's text advance cannot be preserved".into()));
         }
         let mut replacement = Vec::new();
         if let Some(op) = ops.get(s.op) {
@@ -1593,13 +1686,32 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
                 replacement.push(Op::new("T*", vec![]));
             }
         }
-        replacement.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
+        replacement.push(Op::new("TJ", vec![Object::Array(vec![Object::Real(adjustment)])]));
         patches.insert(s.op, replacement);
     }
-    let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
-    let contents = rewritten_contents(doc, &streams, data);
-    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
-    Ok(())
+    Ok(patches)
+}
+
+/// Restore the original line matrix and current horizontal advance after temporarily
+/// closing a text object to insert a replacement.
+fn resume_text_object(origin: &Origin, show: Option<&Op>) -> Result<Vec<Op>, EditError> {
+    let mut line = Matrix(origin.tlm);
+    let next_line = show.is_some_and(|op| op.is("'") || op.is("\""));
+    if next_line {
+        line = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, origin.state.leading]).then(&line);
+    }
+    let mut ops = vec![Op::new("BT", vec![]), Op::new("Tm", line.0.into_iter().map(Object::Real).collect())];
+    if !next_line && origin.tm != origin.tlm {
+        let (_, size) = origin.state.font.as_ref().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
+        let inverse = line.invert().ok_or_else(|| EditError::Invalid("the text matrix cannot be restored".into()))?;
+        let (x, _) = inverse.apply(origin.tm[4], origin.tm[5]);
+        let adjustment = -1000.0 * x / (size * origin.state.scale);
+        if !adjustment.is_finite() {
+            return Err(EditError::Invalid("the text advance cannot be restored".into()));
+        }
+        ops.push(Op::new("TJ", vec![Object::Array(vec![Object::Real(adjustment)])]));
+    }
+    Ok(ops)
 }
 
 /// The paragraphs on a page as a reader sees them, including text drawn by form XObjects
@@ -1691,6 +1803,34 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
     rewrite_block_with_limit(doc, page, block, text, style, MAX_TYPE3_GLYPHS)
 }
 
+/// Replace glyphs with the same advances in their original show operation. This keeps
+/// kerning and the exact text matrix seen by the next cell, including readers' rounding.
+fn replace_equal_advances(op: &Op, metrics: &Metrics, text: &str) -> Option<Op> {
+    let encoded = metrics.encode(text)?;
+    let codes = metrics.codes(&encoded);
+    let mut remaining = codes.into_iter();
+    let mut offset = 0usize;
+    let mut replace = |value: &Object| {
+        let Object::String(source) = value else { return Some(value.clone()) };
+        let start = offset;
+        for (old, old_len) in metrics.codes(&source.bytes) {
+            let (new, new_len) = remaining.next()?;
+            if metrics.width(old) != metrics.width(new) || metrics.is_space(old, old_len) != metrics.is_space(new, new_len) {
+                return None;
+            }
+            offset = offset.checked_add(new_len)?;
+        }
+        Some(Object::String(PdfString::literal(encoded.get(start..offset)?.to_vec())))
+    };
+    let operand = op.operands.first()?;
+    let (operator, replacement) = match op.op.as_slice() {
+        b"Tj" => ("Tj", replace(operand)?),
+        b"TJ" => ("TJ", Object::Array(operand.as_array()?.iter().map(replace).collect::<Option<_>>()?)),
+        _ => return None,
+    };
+    (remaining.next().is_none() && offset == encoded.len()).then(|| Op::new(operator, vec![replacement]))
+}
+
 /// [`rewrite_block`] with the most unique characters one generated font may hold (tests lower it).
 pub(crate) fn rewrite_block_with_limit(
     doc: &mut Document,
@@ -1700,6 +1840,10 @@ pub(crate) fn rewrite_block_with_limit(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
+    if text == Some("") && *style == BlockStyle::default() {
+        clear_block(doc, page, block)?;
+        return Ok(LineEdit { substituted: None });
+    }
     let lines = text_lines(doc, page)?;
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
@@ -1708,6 +1852,38 @@ pub(crate) fn rewrite_block_with_limit(
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    if let Some(draft) = text
+        && *style == BlockStyle::default()
+        && members.len() == 1
+        && !first.actual_text
+        && !first.visual_order
+        && first.decodable
+        && (0..=2).contains(&first.origin.state.render_mode)
+        && !draft.contains(['\n', '\r'])
+        && !draft.chars().any(crate::bidi::is_rtl)
+        && !pdfcraft_fonts::source_shaping::required(draft)
+        && let [at] = first.ops.as_slice()
+        && let Some(font) = fonts_res.get(first.font.as_bytes()).and_then(|font| doc.dict(font))
+        && matches!(vertical_encoding(doc, &font), Ok(false))
+    {
+        let streams = content_streams(doc, &p.dict);
+        let pieces = editable_pieces(doc, &streams, &fonts_res);
+        let ops = pieces.parse().ops;
+        let metrics = Metrics::from_dict(doc, &font);
+        if let Some(replacement) = ops.get(*at).and_then(|op| replace_equal_advances(op, &metrics, draft)) {
+            let mut drops = coincident_ops(&lines, &members);
+            drops.remove(at);
+            let mut patches = glyphless_shows(doc, &ops, &fonts_res, &drops)?;
+            patches.insert(*at, vec![replacement]);
+            let data = splice(&pieces, &ops, |i| {
+                let keep = !drops.contains(&i) && i != *at;
+                (patches.remove(&i).unwrap_or_default(), keep)
+            });
+            let contents = rewritten_contents(doc, &streams, data);
+            doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+            return Ok(LineEdit { substituted: None });
+        }
+    }
     let registered_face = fonts_res.iter().any(|(name, _)| name.starts_with(b"PCFull"));
     // Hebrew is written back in drawing order (and with the Hebrew fallback face) by the
     // single-style path below; the styled region path does not reorder right-to-left runs.
@@ -1735,9 +1911,15 @@ pub(crate) fn rewrite_block_with_limit(
         return rewrite_styled_block(doc, page, &b, &lines, text, style);
     }
     let streams = content_streams(doc, &p.dict);
-    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &streams, &fonts_res);
     let ops = pieces.parse().ops;
-    let text = text.unwrap_or(&b.text).split(paragraph_separator).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let source_fonts = fonts_res.clone();
+    let text = text
+        .unwrap_or(&b.text)
+        .split('\n')
+        .map(|row| row.split(paragraph_separator).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n");
     let o = &first.origin;
     let (font_name, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
     let k = o.k.max(1e-6);
@@ -1755,7 +1937,8 @@ pub(crate) fn rewrite_block_with_limit(
     let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
     let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
-    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
+    let reuse =
+        style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| indic_text.split('\n').all(|row| source_encodes(m, row)));
     let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, &fonts_res, m));
     // The chosen style also determines the real Japanese fallback outlines and advances.
     let (family, bold, italic) = style.family.unwrap_or((source_family(&b.base_font), b.bold, b.italic));
@@ -1820,7 +2003,13 @@ pub(crate) fn rewrite_block_with_limit(
         };
         t * o_state.scale * k
     };
-    let wrapped = wrap(&text, width + 0.5, advance);
+    let wrapped: Vec<_> = text
+        .split('\n')
+        .flat_map(|row| {
+            let lines = wrap(row, width + 0.5, advance);
+            if lines.is_empty() { vec![String::new()] } else { lines }
+        })
+        .collect();
     let mut substituted = None;
     let new_font = !reuse;
     let (show_font, encode): (String, Encoder) = if let Some(m) = metrics.clone().filter(|_| reuse) {
@@ -1831,10 +2020,11 @@ pub(crate) fn rewrite_block_with_limit(
         let first = fallback.names.first().cloned().ok_or_else(no_japanese_font)?;
         (first, Box::new(move |s: &str| type3_encode(&fallback, s)))
     } else {
-        let win = pdfcraft_fonts::win_ansi(&text);
+        let glyphs = text.replace('\n', "");
+        let win = pdfcraft_fonts::win_ansi(&glyphs);
         let back: String = win.iter().map(|c| char::from_u32(u32::from(*c)).unwrap_or('?')).collect();
         let base = family.base_font(bold, italic);
-        if text.chars().zip(back.chars()).any(|(a, c)| c == '?' && a != '?') {
+        if glyphs.chars().zip(back.chars()).any(|(a, c)| c == '?' && a != '?') {
             return Err(EditError::Invalid(format!("\"{text}\" has characters neither {} nor {base} can show", b.base_font)));
         }
         let mut f = Dict::new();
@@ -1955,10 +2145,10 @@ pub(crate) fn rewrite_block_with_limit(
     block_ops.push(Op::new("Q", vec![]));
     // The paragraph's operators go, and so does another drawing on the same baseline (a fake-bold
     // second copy, an invisible text layer): the new text is all that may show.
-    let mut drop = coincident_ops(&lines, &members);
-    drop.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
+    let drop = coincident_ops(&lines, &members);
     // Text shown earlier in the same text object stays first: the paragraph then goes where it
     // was, between two halves of the text object, so it keeps its place in reading order.
+    let mut patches = glyphless_shows(doc, &ops, &source_fonts, &drop)?;
     let start = first.ops.first().copied().unwrap_or(o.bt_op);
     let split = ops
         .get(o.bt_op..start)
@@ -1971,12 +2161,12 @@ pub(crate) fn rewrite_block_with_limit(
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {
         block_ops.insert(0, Op::new("ET", vec![]));
-        block_ops.push(Op::new("BT", vec![]));
-        block_ops.push(Op::new("Tm", o.tlm.iter().map(|v| n(*v)).collect()));
+        block_ops.extend(resume_text_object(o, ops.get(start))?);
     }
     let at = if split { start } else { o.bt_op };
     let new_data = splice(&pieces, &ops, |i| {
-        let insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
+        let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
+        insert.extend(patches.remove(&i).into_iter().flatten());
         (insert, !drop.contains(&i))
     });
     let contents = rewritten_contents(doc, &streams, new_data);
@@ -2121,7 +2311,7 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     }
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let fonts = res.get(b"Font").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &streams, &fonts);
     let ops = pieces.parse().ops;
     let shown = interpret(doc, &ops, &fonts, &mut HashMap::new(), &mut Carry::new(), None, false);
     let mut patches = HashMap::new();

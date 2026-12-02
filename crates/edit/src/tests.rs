@@ -3443,3 +3443,54 @@ fn an_items_measured_face_is_the_face_it_is_written_as() {
     let courier = |italic| Family::Courier.width("Anna", 12.0, false, italic);
     assert_eq!(courier(false), courier(true));
 }
+
+#[test]
+fn editing_positioned_columns_preserves_other_glyphs_and_the_overlapping_row() {
+    // The grid and data are drawn separately, but their boxes share a baseline.
+    // The four cells use one TJ, including padding before the quantity.
+    let original = text_page(
+        "BT /F1 12 Tf 1 0 0 1 60 700 Tm (|           |            |            |            |) Tj ET
+         BT /F1 12 Tf 1 0 0 1 72 700 Tm [(Catalog) -4500 (ea) -3040 (  7) -4500 (Delivery note)] TJ ET",
+    );
+    let blocks = text::text_blocks(&original, 0).unwrap();
+    let quantity = blocks.iter().position(|block| block.text == "7").expect("independent quantity cell");
+    let before = text::text_lines(&original, 0).unwrap();
+    let data: Vec<_> = before.iter().skip(1).map(|line| line.text.as_str()).collect();
+    assert_eq!(data, ["Catalog", "ea", "7", "Delivery note"]);
+
+    for replacement in [None, Some(""), Some("10"), Some("1\n2")] {
+        let mut edited = original.clone();
+        if let Some(replacement) = replacement {
+            text::rewrite_block(&mut edited, 0, quantity, Some(replacement), &text::BlockStyle::default()).unwrap();
+        } else {
+            text::clear_block(&mut edited, 0, quantity).unwrap();
+        }
+        let after = text::text_lines(&reopen(&edited), 0).unwrap();
+        assert!(!after.iter().any(|line| line.text == "7"));
+        for source in before.iter().filter(|line| line.text != "7") {
+            let preserved = after.iter().find(|line| line.text == source.text).expect("unselected glyphs");
+            assert_eq!((&preserved.font, preserved.size, preserved.color), (&source.font, source.size, source.color));
+            for (a, b) in preserved.rect.iter().zip(source.rect) {
+                assert!((a - b).abs() < 1e-6, "unselected text moved: {}", source.text);
+            }
+        }
+        if let Some(value) = replacement {
+            for row in value.lines() {
+                assert!(after.iter().any(|line| line.text == row), "replacement row {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn deletion_preserves_different_text_even_when_its_box_matches() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A) Tj ET BT /F1 12 Tf 72 700 Td (B) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 2);
+    let target = text::text_blocks(&doc, 0).unwrap().iter().position(|block| block.text == "A").unwrap();
+    text::rewrite_block(&mut doc, 0, target, Some(""), &text::BlockStyle::default()).unwrap();
+    let after = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].text, "B");
+    assert_eq!(after[0].rect, lines[1].rect);
+}

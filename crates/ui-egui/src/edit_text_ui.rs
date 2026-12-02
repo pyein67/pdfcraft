@@ -721,7 +721,7 @@ pub(crate) fn page_input(
         draw_handles(boxes[hit]);
     }
     ui.ctx().set_cursor_icon(if on_edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Text });
-    if resp.clicked() {
+    if resp.clicked() && view.line_editor.is_none() {
         view.image_selection = None;
         let l = &lines[hit];
         let source_lines = doc.text_lines(page);
@@ -944,9 +944,22 @@ fn editor_galley(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32, width: 
 }
 
 /// The inline editor; returns the edit once the text is applied.
-pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -> Option<Edit> {
+pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo, edit_text_active: bool) -> Option<Edit> {
+    let editor_id = egui::Id::new("edit-text-line-input");
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if view.line_editor.take().is_some() {
+            ctx.memory_mut(|m| m.surrender_focus(editor_id));
+        }
+        return None;
+    }
+    if !edit_text_active {
+        let editor = view.line_editor.take()?;
+        ctx.memory_mut(|m| m.surrender_focus(editor_id));
+        return draft_edit(editor);
+    }
     // Clicks outside the document (the Format text panel) keep the paragraph open.
-    let outside = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| !view.viewport_rect().contains(p));
+    let viewport = view.viewport_rect();
+    let outside = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| !viewport.contains(p));
     let page = view.line_editor.as_ref()?.page;
     let xf = view.page_xform(page)?;
     let hold = view.objects.hold_editor;
@@ -975,7 +988,7 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
     let font = editor_font(&ed.look, ed.size);
     let text_color = color32(ed.look.color);
-    let mut done = None;
+    let mut done = false;
     egui::Area::new(egui::Id::new("edit-text-line")).order(egui::Order::Foreground).fixed_pos(Pos2::new(ed.rect.left(), ed.rect.top())).show(
         ctx,
         |ui| {
@@ -1017,7 +1030,7 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
                 let mut layouter =
                     |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| editor_galley(ui, &snapshot, text.as_str(), scale, wrap_width);
                 let output = egui::TextEdit::multiline(&mut ed.text)
-                    .id(egui::Id::new("edit-text-line-input"))
+                    .id(editor_id)
                     .font(font.clone())
                     .margin(egui::Margin::ZERO)
                     .layouter(&mut layouter)
@@ -1036,33 +1049,37 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo) -
                     // The next pass measures the updated draft with the Apply/Save rewrite.
                     ctx.request_repaint();
                 }
-                if ed.focus {
+                let opening = ed.focus;
+                if opening {
                     r.request_focus();
                     ed.focus = false;
                 }
-                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let apply = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-                if esc {
-                    done = Some(false);
-                } else if apply || (r.lost_focus() && !outside && !hold) {
-                    done = Some(true);
-                }
+                let (apply, click_away) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter) && i.modifiers.command,
+                        i.pointer.primary_clicked()
+                            && i.pointer.interact_pos().is_some_and(|p| viewport.contains(p) && !live.expand(2.0).contains(p)),
+                    )
+                });
+                done = apply || (!opening && !hold && !outside && (click_away || r.lost_focus()));
             });
         },
     );
-    match done {
-        Some(apply) => {
-            let ed = view.line_editor.take()?;
-            let style = ed.style();
-            (apply && (ed.text != ed.original || style != pdfcraft_engine::BlockStyle::default())).then_some(Edit::EditTextBlock {
-                page: ed.page,
-                block: ed.block,
-                text: ed.text,
-                style,
-            })
-        }
-        None => None,
+    if done {
+        ctx.memory_mut(|m| m.surrender_focus(editor_id));
+        return draft_edit(view.line_editor.take()?);
     }
+    None
+}
+
+fn draft_edit(editor: LineEditor) -> Option<Edit> {
+    let style = editor.style();
+    (editor.text != editor.original || style != pdfcraft_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
+        page: editor.page,
+        block: editor.block,
+        text: editor.text,
+        style,
+    })
 }
 
 /// Caret colour that stays visible on a field filled with `fill`: black on light fills, white on dark ones.

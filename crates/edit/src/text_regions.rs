@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn same_plane(a: &TextLine, b: &TextLine) -> bool {
+pub(super) fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
     a.scope == b.scope
@@ -300,6 +300,7 @@ pub(super) fn rewrite_styled_block(
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let mut fonts = res.get(b"Font").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+    let source_fonts = fonts.clone();
     for line in lines.iter().filter(|line| line.font.starts_with("PCRange")) {
         let mut f = Dict::new();
         f.set(b"Type".to_vec(), Object::name("Font"));
@@ -693,12 +694,12 @@ pub(super) fn rewrite_styled_block(
     }
     block_ops.push(Op::new("Q", vec![]));
     let streams = content_streams(doc, &p.dict);
-    let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
+    let pieces = editable_pieces(doc, &streams, &source_fonts);
     let ops = pieces.parse().ops;
     let members: Vec<_> = block.lines.iter().filter_map(|i| lines.get(*i)).collect();
-    let mut drop = coincident_ops(lines, &members);
-    drop.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
+    let drop = coincident_ops(lines, &members);
     let o = &first.origin;
+    let mut patches = glyphless_shows(doc, &ops, &source_fonts, &drop)?;
     let start = first.ops.first().copied().unwrap_or(o.bt_op);
     let split = ops
         .get(o.bt_op..start)
@@ -710,11 +711,14 @@ pub(super) fn rewrite_styled_block(
     block_ops.extend(after.ops());
     if split {
         block_ops.insert(0, Op::new("ET", vec![]));
-        block_ops.push(Op::new("BT", vec![]));
-        block_ops.push(Op::new("Tm", o.tlm.iter().map(|v| n(*v)).collect()));
+        block_ops.extend(resume_text_object(o, ops.get(start))?);
     }
     let at = if split { start } else { o.bt_op };
-    let data = splice(&pieces, &ops, |i| (if i == at { std::mem::take(&mut block_ops) } else { Vec::new() }, !drop.contains(&i)));
+    let data = splice(&pieces, &ops, |i| {
+        let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
+        insert.extend(patches.remove(&i).into_iter().flatten());
+        (insert, !drop.contains(&i))
+    });
     let contents = rewritten_contents(doc, &streams, data);
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     doc.update_dict(p.obj, |d| {
