@@ -1,6 +1,6 @@
 # Run in a Visual Studio 2022 Developer PowerShell (Desktop development with C++ + Windows SDK).
 [CmdletBinding()]
-param([string]$FontDir = "", [switch]$SkipTests)
+param([string]$FontDir = "", [switch]$SkipTests, [switch]$VerifyIconsAndGuiSeparately)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (!$FontDir) { $FontDir = Join-Path (Split-Path $Repo -Parent) 'craft-fonts-korean' }
@@ -44,8 +44,10 @@ try {
   Invoke-Checked { cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc -p pdfcraft -p pdfcraft-cli }
   $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Repo 'target' }
   $Output = Join-Path $TargetDir 'x86_64-pc-windows-msvc/release'
-  Write-Output '::notice title=Korean build phase::Verify native icon resources, registration and GUI PDF launch'
-  & (Join-Path $PSScriptRoot 'test-korean-icons.ps1') -Executable (Join-Path $Output 'pdfcraft.exe')
+  if (!$VerifyIconsAndGuiSeparately) {
+    Write-Output '::notice title=Korean build phase::Verify native icon resources, registration and GUI PDF launch'
+    & (Join-Path $PSScriptRoot 'test-korean-icons.ps1') -Executable (Join-Path $Output 'pdfcraft.exe')
+  }
   Write-Output '::notice title=Korean build phase::Package executable attribution and licences'
   Copy-Item (Join-Path $env:CRAFT_FONTS_DIR 'fonts/NanumGothic-Regular.ttf.LICENCE.txt') (Join-Path $Output 'NanumGothic-OFL.txt')
   Copy-Item (Join-Path $env:CRAFT_FONTS_DIR 'KOREAN-ATTRIBUTION.txt') $Output

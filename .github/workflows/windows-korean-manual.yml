@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: '2'
+      CRAFT_FONTS_REQUIRED: '1'
+      PDFCRAFT_KOREAN_REQUIRED: '1'
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - name: Check out the exact application source
@@ -56,7 +58,9 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           if ($LASTEXITCODE) { throw 'Rust toolchain installation failed.' }
 
+      # Retain the existing Windows x64 cache key and both Cargo profiles.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        id: rust-cache
         with:
           key: windows-korean-manual-rust-1.95
           cache-all-crates: true
@@ -82,7 +86,7 @@ jobs:
           Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           try {
-            ./packaging/windows/build-korean.ps1 -SkipTests *>&1 | Tee-Object -FilePath korean-build.log
+            ./packaging/windows/build-korean.ps1 -SkipTests -VerifyIconsAndGuiSeparately *>&1 | Tee-Object -FilePath korean-build.log
             if ($LASTEXITCODE) { throw 'Korean build/test script failed.' }
           } catch {
             $_ | Out-String | Add-Content korean-build.log
@@ -90,59 +94,71 @@ jobs:
             throw
           }
 
-      - name: Test both print methods, Ctrl+P and persisted settings without printing
-        id: preferences
+      - name: Verify Windows icon resources, registration and GUI launch
+        id: gui
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
-          $env:CRAFT_FONTS_REQUIRED = '1'
-          $env:PDFCRAFT_KOREAN_REQUIRED = '1'
-          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --test print *>&1 | Tee-Object -FilePath print-preferences-tests.log
-          if ($LASTEXITCODE) { throw 'Print preference integration tests failed.' }
+          ./packaging/windows/test-korean-icons.ps1 -Executable (Join-Path $env:GITHUB_WORKSPACE 'target/x86_64-pc-windows-msvc/release/pdfcraft.exe') *>&1 | Tee-Object -FilePath windows-gui-test.log
 
-      - name: Test external snapshots and advisory media without printing
+      # Use one package/feature set for the focused check and both UI suites.
+      - name: Verify the selected-page print shortcut and run both UI suites
+        id: editing
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
-          $env:PDFCRAFT_KOREAN_REQUIRED = '1'
-          $env:CRAFT_FONTS_REQUIRED = '1'
-          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-print --lib *>&1 | Tee-Object -FilePath sumatra-tests.log
-          if ($LASTEXITCODE) { throw 'Print library regressions failed.' }
+          $testArgs = @('test', '--locked', '--profile', 'low-disk', '--target', 'x86_64-pc-windows-msvc', '-p', 'pdfcraft-ui-egui')
+          cargo +1.95.0 @testArgs --test editing print_shortcut_offers_the_pages_picked_in_the_pages_panel -- --exact *>&1 | Tee-Object -FilePath print-shortcut-test.log
+          $shortcutExit = $LASTEXITCODE
+          cargo +1.95.0 @testArgs --test editing --test print --no-fail-fast *>&1 | Tee-Object -FilePath ui-tests.log
+          if ($shortcutExit -or $LASTEXITCODE) { throw 'Windows editing or print UI regressions failed.' }
+
+      - name: Test the editing and print libraries
+        id: libraries
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
+          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-edit -p pdfcraft-print --lib --no-fail-fast *>&1 | Tee-Object -FilePath edit-and-print-library-tests.log
+          if ($LASTEXITCODE) { throw 'Editing or print library regressions failed.' }
+
+      - name: Test external snapshots without printing
+        id: snapshot
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
           cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-engine --lib external_print_snapshot *>&1 | Tee-Object -FilePath sumatra-snapshot-test.log
           if ($LASTEXITCODE) { throw 'Edited snapshot regression failed.' }
 
-      - name: Run text-editing regressions on Windows x64
-        id: editing
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
-          $env:PDFCRAFT_KOREAN_REQUIRED = '1'
-          $env:CRAFT_FONTS_REQUIRED = '1'
-          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-edit --lib *>&1 | Tee-Object -FilePath text-edit-engine-tests.log
-          if ($LASTEXITCODE) { throw 'Text editing engine regressions failed.' }
-          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-ui-egui --test editing *>&1 | Tee-Object -FilePath text-edit-ui-tests.log
-          if ($LASTEXITCODE) { throw 'Text editing UI regressions failed.' }
-
       - name: Probe native vector and isolated image printing
         id: probe
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           ./packaging/windows/Test-PrintToPdfRegression.ps1 -Cli (Join-Path $env:GITHUB_WORKSPACE 'target/x86_64-pc-windows-msvc/release/pdfcraft-cli.exe') -ReportDirectory (Join-Path $env:RUNNER_TEMP 'print-probe') *>&1 | Tee-Object -FilePath print-probe.log
           if ($LASTEXITCODE) { throw 'Native PDF print probe failed.' }
 
-      - name: Package the exact-source diagnostic preview
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.editing.outcome == 'success' }}
+      - name: Package the exact-source portable build
+        id: package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SOURCE_SHORT: ${{ steps.source.outputs.short }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           PROBE_OUTCOME: ${{ steps.probe.outcome }}
-          PREFERENCE_OUTCOME: ${{ steps.preferences.outcome }}
+          GUI_OUTCOME: ${{ steps.gui.outcome }}
+          UI_OUTCOME: ${{ steps.editing.outcome }}
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+          LIBRARIES_OUTCOME: ${{ steps.libraries.outcome }}
+          SNAPSHOT_OUTCOME: ${{ steps.snapshot.outcome }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:GITHUB_WORKSPACE 'target/x86_64-pc-windows-msvc/release'
@@ -164,8 +180,17 @@ jobs:
           } else {
             @{ Status = 'NOT_RUN'; StepOutcome = $env:PROBE_OUTCOME; Reason = 'No probe report was produced; inspect the workflow logs.' } | ConvertTo-Json | Set-Content (Join-Path $stage 'NATIVE-PRINT-PROBE.json') -Encoding utf8
           }
-          @{ SourceCommit = $env:SOURCE_SHA; WorkflowCommit = $env:WORKFLOW_SHA; Target = 'x86_64-pc-windows-msvc'; Toolchain = '1.95.0'; NativeProbeStep = $env:PROBE_OUTCOME; PhysicalPrinterTest = 'NOT_RUN'; Signed = $false; WindowsTestScope = 'Edit engine, editing UI, print preferences, print library, edited snapshot and native PDF print probe'; PreferenceIntegrationTests = $env:PREFERENCE_OUTCOME } | ConvertTo-Json | Set-Content (Join-Path $stage 'BUILD-INFO.json') -Encoding utf8
-          @('Extract the entire ZIP before running pdfcraft.exe.','This unsigned diagnostic preview preserves the Korean UI, fonts and Windows icons.','See TYPE3-PRINT-SAFETY.md and NATIVE-PRINT-PROBE.json for test coverage and limits.','Logs: %APPDATA%\PdfCraft\data\logs\pdfcraft.log; portable mode: PdfCraftData\logs\ beside the EXE.','Keep pdfcraft.log and rotated logs before relaunching repeatedly.','Collect-PrintDiagnostics.ps1 collects read-only Windows/printer diagnostics.','A failed probe keeps the workflow failed even when this diagnostic ZIP is retained.','Actual company-printer output and barcode scanning are unverified.') | Set-Content (Join-Path $stage 'READ-ME-FIRST.txt') -Encoding utf8
+          $checks = @{
+            WindowsIconsAndGui = $env:GUI_OUTCOME
+            EditingAndPrintUi = $env:UI_OUTCOME
+            EditingAndPrintLibraries = $env:LIBRARIES_OUTCOME
+            ExternalSnapshot = $env:SNAPSHOT_OUTCOME
+            NativePrintProbe = $env:PROBE_OUTCOME
+          }
+          $kind = if (@($checks.Values | Where-Object { $_ -ne 'success' }).Count -eq 0) { 'portable' } else { 'diagnostic-portable' }
+          "kind=$kind" >> $env:GITHUB_OUTPUT
+          @{ SourceCommit = $env:SOURCE_SHA; WorkflowCommit = $env:WORKFLOW_SHA; Target = 'x86_64-pc-windows-msvc'; Toolchain = '1.95.0'; Build = 'success'; PackageKind = $kind; Checks = $checks; PhysicalPrinterTest = 'NOT_RUN'; Signed = $false } | ConvertTo-Json | Set-Content (Join-Path $stage 'BUILD-INFO.json') -Encoding utf8
+          @('Extract the entire ZIP before running pdfcraft.exe.','This unsigned diagnostic preview preserves the Korean UI, fonts and Windows icons.','See TYPE3-PRINT-SAFETY.md and NATIVE-PRINT-PROBE.json for test coverage and limits.','Logs: %APPDATA%\PdfCraft\data\logs\pdfcraft.log; portable mode: PdfCraftData\logs\ beside the EXE.','Keep pdfcraft.log and rotated logs before relaunching repeatedly.','Collect-PrintDiagnostics.ps1 collects read-only Windows/printer diagnostics.','A diagnostic-portable ZIP contains compiled executables with failed or incomplete Windows checks. See BUILD-INFO.json.','Actual company-printer output and barcode scanning are unverified.') | Set-Content (Join-Path $stage 'READ-ME-FIRST.txt') -Encoding utf8
           @(
             'Extract into a NEW writable folder; close other PdfCraft instances before running pdfcraft.exe.',
             'Keep portable.txt beside the EXE. Settings and logs stay in PdfCraftData beside it.',
@@ -181,18 +206,20 @@ jobs:
           if ($LASTEXITCODE -or (git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA) { throw 'Application source changed during build.' }
           $dist = Join-Path $env:RUNNER_TEMP 'pdfcraft-dist'
           New-Item -ItemType Directory $dist | Out-Null
-          $zip = Join-Path $dist "pdfcraft-windows-x64-$($env:SOURCE_SHORT)-portable-unsigned.zip"
+          $zip = Join-Path $dist "pdfcraft-windows-x64-$($env:SOURCE_SHORT)-$kind-unsigned.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $zip -Leaf)" | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+          "Package: $kind" >> $env:GITHUB_STEP_SUMMARY
+          "Exact Rust cache hit: $env:RUST_CACHE_HIT" >> $env:GITHUB_STEP_SUMMARY
           "ZIP SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
           "Native probe step: $($env:PROBE_OUTCOME). Physical printer test: NOT RUN." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload Windows x64 portable ZIP and checksum
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.editing.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pdfcraft-windows-x64-${{ steps.source.outputs.short }}-portable-unsigned
+          name: pdfcraft-windows-x64-${{ steps.source.outputs.short }}-${{ steps.package.outputs.kind }}-unsigned
           path: ${{ runner.temp }}/pdfcraft-dist/*
           if-no-files-found: error
           retention-days: 30
@@ -205,11 +232,11 @@ jobs:
           # Do not upload user PDFs or unaudited native-driver PDF output.
           path: |
             korean-build.log
-            print-preferences-tests.log
+            windows-gui-test.log
+            print-shortcut-test.log
+            ui-tests.log
+            edit-and-print-library-tests.log
             print-probe.log
-            text-edit-engine-tests.log
-            text-edit-ui-tests.log
-            sumatra-tests.log
             sumatra-snapshot-test.log
             ${{ runner.temp }}/print-probe/*.json
             ${{ runner.temp }}/print-probe/*.txt

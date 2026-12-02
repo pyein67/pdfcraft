@@ -239,7 +239,11 @@ fn organize_local_actions_respect_document_permissions() {
 /// Page labels of the active document, read back from its current bytes.
 fn page_texts(app: &PdfCraftApp) -> Vec<String> {
     let doc = app.session.get(app.views[0].id).unwrap();
-    let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
+    rendered_page_texts(doc.bytes.clone())
+}
+
+fn rendered_page_texts(bytes: std::sync::Arc<Vec<u8>>) -> Vec<String> {
+    let mut r = PageRenderer::new(bytes, Default::default());
     (0..r.page_count())
         .map(|p| {
             let out = r.render(RenderRequest { page: p, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
@@ -3293,19 +3297,51 @@ fn pages_panel_escape_clears_and_deleted_pages_leave_the_selection() {
 
 #[test]
 fn print_shortcut_offers_the_pages_picked_in_the_pages_panel() {
-    let mut h = pages_panel(5);
-    h.get_by_label("Page 2").click_modifiers(Modifiers::NONE);
-    h.run_steps(2);
-    h.get_by_label("Page 4").click_modifiers(Modifiers::COMMAND);
-    h.run_steps(2);
-    assert_eq!(picked(&h), [1, 3]);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
-    h.run_steps(3);
-    assert_eq!(h.state().dialog, Some(pdfcraft_ui_egui::Dialog::Print));
-    assert_eq!(h.state().print_draft.which, pdfcraft_ui_egui::PrintWhich::Selected);
-    assert_eq!(h.state().print_draft.selected, [1, 3]);
-    h.get_by_label("Selected pages (2)");
-    h.get_by_label("Sheet 1 of 2");
+    use pdfcraft_ui_egui::{Dialog, PrintMethod, PrintWhich};
+
+    for method in [PrintMethod::Native, PrintMethod::Sumatra] {
+        let mut h = pages_panel(5);
+        h.state_mut().print_draft.method = method;
+        h.get_by_label("Page 2").click_modifiers(Modifiers::NONE);
+        h.run_steps(2);
+        h.get_by_label("Page 4").click_modifiers(Modifiers::COMMAND);
+        h.run_steps(2);
+        assert_eq!(picked(&h), [1, 3]);
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        h.run_steps(3);
+        assert_eq!(h.state().dialog, Some(Dialog::Print));
+        assert_eq!(h.state().print_draft.method, method);
+        assert_eq!(h.state().print_draft.which, PrintWhich::Selected);
+        assert_eq!(h.state().print_draft.selected, [1, 3]);
+
+        match method {
+            PrintMethod::Native => {
+                h.get_by_label("Selected pages (2)");
+                h.get_by_label("Sheet 1 of 2");
+                let out = temp_path("print-shortcut-selected-pages.pdf");
+                h.state_mut().save_override = Some(out.to_string_lossy().into_owned());
+                h.state_mut().print_draft.printer = None;
+                h.state_mut().print_draft.printer_picked = true;
+                h.run_steps(1);
+                h.get_by_label("Save as PDF").click();
+                h.run_steps(3);
+                assert_eq!(h.state().dialog, None);
+                let saved = std::fs::read(&out).expect("saved selected pages");
+                std::fs::remove_file(out).unwrap();
+                assert_eq!(rendered_page_texts(std::sync::Arc::new(saved)), ["Page 2", "Page 4"]);
+            }
+            PrintMethod::Sumatra => {
+                h.get_by_label("SumatraPDF 인쇄 창 열기");
+                h.get_by_label_contains("PdfCraft의 용지·페이지 범위·배율·부수 설정은 이 방식에 전달되지 않습니다.");
+                assert!(h.query_by_label_contains("Selected pages").is_none());
+                assert!(h.query_by_label_contains("Sheet 1 of").is_none());
+                let id = h.state().views[0].id;
+                let snapshot = h.state().session.external_print_pdf(id).unwrap();
+                assert_eq!(rendered_page_texts(snapshot), ["Page 1", "Page 2", "Page 3", "Page 4", "Page 5"]);
+            }
+        }
+    }
 }
 
 #[test]
