@@ -2310,9 +2310,9 @@ fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> 
                 pdfcraft_edit::stamp_with_korean_font(doc, *page, |font, metrics| {
                     pdfcraft_ocr::text_layer_with_font(words, font, |text| {
                         let text = pdfcraft_fonts::korean::compose(text);
-                        let bytes = metrics.encode(&text).ok_or_else(|| {
-                            pdfcraft_edit::EditError::Invalid(format!("the Korean OCR font cannot encode {text:?}"))
-                        })?;
+                        let bytes = metrics
+                            .encode(&text)
+                            .ok_or_else(|| pdfcraft_edit::EditError::Invalid(format!("the Korean OCR font cannot encode {text:?}")))?;
                         let width = metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code)).sum();
                         Ok((width, pdfcraft_fonts::literal(&bytes)))
                     })
