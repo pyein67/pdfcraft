@@ -36,11 +36,22 @@ function Invoke-Ui([string]$Method, [string[]]$Arguments = @()) {
   ($Result -join "`n") | ConvertFrom-Json
 }
 
-function Click-OcrWidget([string]$Label) {
-  $Widget = (Invoke-Ui inspect @("query=$Label")).widgets |
-    Where-Object { ($_.label -eq $Label -or $_.value -eq $Label) -and $_.enabled -and $_.clickable } |
-    Select-Object -Last 1
-  if (!$Widget) { throw "OCR dialog has no enabled widget labelled $Label." }
+function Wait-OcrWidget([string]$Label, [string]$Role = 'Button') {
+  $Deadline = [DateTime]::UtcNow.AddSeconds(15)
+  do {
+    $Widget = (Invoke-Ui inspect @("query=$Label", "role=$Role")).widgets |
+      Where-Object { ($_.label -eq $Label -or $_.value -eq $Label) -and $_.enabled -and $_.clickable } |
+      Select-Object -Last 1
+    if ($Widget) { return $Widget }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $Deadline)
+  Write-Host (Invoke-Ui state | ConvertTo-Json -Depth 8)
+  Write-Host (Invoke-Ui inspect @('role=ComboBox') | ConvertTo-Json -Depth 8)
+  throw "OCR dialog has no enabled $Role with label or value '$Label'."
+}
+
+function Click-OcrWidget([string]$Label, [string]$Role = 'Button') {
+  $Widget = Wait-OcrWidget $Label $Role
   $Id = ConvertTo-Json -InputObject ([string]$Widget.id) -Compress
   Invoke-Ui click @("id=$Id") | Out-Null
 }
@@ -75,6 +86,7 @@ try {
       throw "OCR changed the rendered scan: $($Case.Language)"
     }
     foreach ($Word in $Case.Words) { Assert-Searchable 'scan.pdf' $Word }
+    Write-Output "PASS: $($Case.Language) OCR, saved PDF search, and identical scan rendering."
 
   }
 
@@ -94,10 +106,9 @@ try {
     if ($Try -eq 60) { throw 'Portable GUI did not open the scan.' }
     Invoke-Ui set @('key=language', 'value=ko') | Out-Null
     Invoke-Ui command @('id=ocr.recognize') | Out-Null
-    Click-OcrWidget 'English'
+    Click-OcrWidget 'English' 'ComboBox'
     Click-OcrWidget '한국어'
-    $Selected = (Invoke-Ui inspect @('query=한국어')).widgets | Where-Object { $_.role -eq 'ComboBox' -and $_.value -eq '한국어' }
-    if (!$Selected) { throw 'Korean was not selected in the OCR language picker.' }
+    Wait-OcrWidget '한국어' 'ComboBox' | Out-Null
     Click-OcrWidget '텍스트 인식'
     for ($Try = 0; $Try -lt 60; $Try++) {
       if ((Invoke-Ui state).notice -match '단어 [1-9]') { break }
@@ -108,6 +119,7 @@ try {
     Invoke-Ui quit | Out-Null
     if (!$App.WaitForExit(15000) -or $App.ExitCode -ne 0) { throw 'Portable GUI did not exit cleanly.' }
     Assert-Searchable 'gui-scan.pdf' '대한민국'
+    Write-Output 'PASS: Korean GUI language selection, OCR, save and reopen search.'
   }
   Write-Output 'PASS: packaged OCR loaded and read English, Korean and mixed scans. Saved text is searchable and the scan renders identically.'
 } finally {

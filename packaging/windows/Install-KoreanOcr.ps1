@@ -21,6 +21,10 @@ try {
   Invoke-Checked { git -C $Work fetch --quiet --depth 1 https://github.com/microsoft/vcpkg.git $Revision }
   Invoke-Checked { git -C $Work checkout --quiet --detach FETCH_HEAD }
   Invoke-Checked { & (Join-Path $Work 'bootstrap-vcpkg.bat') -disableMetrics }
+  if ($env:PDFCRAFT_VCPKG_CACHE) {
+    New-Item -ItemType Directory -Force $env:PDFCRAFT_VCPKG_CACHE | Out-Null
+    $env:VCPKG_BINARY_SOURCES = "clear;files,$env:PDFCRAFT_VCPKG_CACHE,readwrite"
+  }
   Invoke-Checked { & (Join-Path $Work 'vcpkg.exe') install 'tesseract[core]:x64-windows-static' }
 
   $Installed = Join-Path $Work 'installed/x64-windows-static'

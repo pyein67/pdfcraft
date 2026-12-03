@@ -123,6 +123,9 @@ impl egui::Plugin for ControlPlugin {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // The native adapter can deactivate accessibility when no screen reader is connected.
+        // An opted-in control session still needs a fresh widget tree on every rendered frame.
+        ctx.enable_accesskit();
         let Ok(mut s) = self.shared.lock() else { return };
         if let Some(batch) = s.inject.pop_front() {
             input.events.extend(batch);

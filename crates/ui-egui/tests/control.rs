@@ -74,6 +74,27 @@ fn ok(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, pa
 }
 
 #[test]
+fn control_inspects_new_widgets_after_native_accessibility_deactivates() {
+    let channel = Arc::new(Mutex::new(None));
+    let slot = channel.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let client = app.attach_control(&cc.egui_ctx);
+        *slot.lock().unwrap() = Some((client, cc.egui_ctx.clone()));
+        app.open_bytes("doc.pdf", None, fixture(1)).unwrap();
+        app
+    });
+    h.run_steps(4);
+    let (c, ctx) = channel.lock().unwrap().take().unwrap();
+    ctx.disable_accesskit();
+    ok(&mut h, &c, "ui.command", json!({"id": "ocr.recognize"}));
+    h.run_steps(3);
+    let widgets = ok(&mut h, &c, "ui.inspect", json!({"query": "Document language"}));
+    assert!(widgets["count"].as_u64().is_some_and(|count| count > 0), "{widgets}");
+}
+
+#[test]
 fn control_resize_reports_observed_dimensions_and_rejects_invalid_sizes() {
     let (mut h, c) = harness();
     for params in [
