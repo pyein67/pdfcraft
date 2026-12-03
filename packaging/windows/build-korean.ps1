@@ -48,6 +48,8 @@ try {
     Write-Output '::notice title=Korean build phase::Verify native icon resources, registration and GUI PDF launch'
     & (Join-Path $PSScriptRoot 'test-korean-icons.ps1') -Executable (Join-Path $Output 'pdfcraft.exe')
   }
+  Write-Output '::notice title=Korean build phase::Stage the hash-verified OCR models and Korean OCR engine'
+  & (Join-Path $PSScriptRoot 'Install-KoreanOcr.ps1') -Output $Output
   Write-Output '::notice title=Korean build phase::Package executable attribution and licences'
   Copy-Item (Join-Path $env:CRAFT_FONTS_DIR 'fonts/NanumGothic-Regular.ttf.LICENCE.txt') (Join-Path $Output 'NanumGothic-OFL.txt')
   Copy-Item (Join-Path $env:CRAFT_FONTS_DIR 'KOREAN-ATTRIBUTION.txt') $Output

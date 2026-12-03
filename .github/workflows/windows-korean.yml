@@ -82,4 +82,5 @@ jobs:
             target/x86_64-pc-windows-msvc/release/LICENSE-MIT
             target/x86_64-pc-windows-msvc/release/LICENSE-APACHE
             target/x86_64-pc-windows-msvc/release/craft-fonts-licences/**
+            target/x86_64-pc-windows-msvc/release/models/**
           if-no-files-found: error

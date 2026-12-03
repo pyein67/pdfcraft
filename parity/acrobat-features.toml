@@ -6481,7 +6481,7 @@ status = "partial"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize"]
 evidence = ["crates/ui-egui/tests/ocr.rs::recognize_text_dialog_adds_searchable_text"]
-notes = "Language choice exists, but the models read only the Latin alphabet without accents (English)."
+notes = "The Korean Windows Portable package offers English, Korean, and mixed Korean and English through bundled Tesseract models. Other packages use the Latin-only Ocrs models. The Windows package smoke test exercises language selection, recognition, and search after save."
 
 [[feature]]
 id = "ocr.searchable-image"

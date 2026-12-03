@@ -3309,6 +3309,32 @@ kind = "model"
 usage = "Scan & OCR: reads the words it finds (cargo xtask models)"
 sha256 = "e484866d4cce403175bd8d00b128feb08ab42e208de30e42cd9889d8f1735a6e"
 
+[[fetched]]
+file = "kor.traineddata"
+url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/kor.traineddata"
+title = "Tesseract Korean LSTM model"
+author = "Tesseract OCR contributors"
+source = "https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185 (4.1.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/LICENSE"
+licence_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+kind = "korean-ocr-model"
+usage = "Korean Windows Portable: Korean and mixed Korean/English text recognition"
+sha256 = "6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2"
+
+[[fetched]]
+file = "eng.traineddata"
+url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/eng.traineddata"
+title = "Tesseract English LSTM model"
+author = "Tesseract OCR contributors"
+source = "https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185 (4.1.0)"
+licence = "Apache-2.0"
+licence_url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/LICENSE"
+licence_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+kind = "korean-ocr-model"
+usage = "Korean Windows Portable: Korean and mixed Korean/English text recognition"
+sha256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+
 [[build_input]]
 name = "craft-fonts"
 option = "CRAFT_FONTS_DIR"
@@ -3375,7 +3401,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Korean UI strings compiled into the existing localization registry"
-sha256 = "12cf205e190020c963b84883e98808369bf54ad877c38b6b3b10511ab0008138"
+sha256 = "674060eea401834ce92aa192fc5551c7d46b78d68281416dfe6610037c883f58"
 
 [[asset]]
 path = "assets/app-icon/korean/pdfcraft-pdf-icon.ico"

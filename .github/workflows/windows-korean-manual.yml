@@ -164,7 +164,7 @@ jobs:
           $root = Join-Path $env:GITHUB_WORKSPACE 'target/x86_64-pc-windows-msvc/release'
           $stage = Join-Path $env:RUNNER_TEMP 'pdfcraft-package'
           New-Item -ItemType Directory $stage | Out-Null
-          $files = @('pdfcraft.exe','pdfcraft-cli.exe','NanumGothic-OFL.txt','KOREAN-ATTRIBUTION.txt','ATTRIBUTION.md','Register-PdfCraft.ps1','WINDOWS-ICON-README.md','Collect-PrintDiagnostics.ps1','WINDOWS-PRINT-FIX.md','NOTICE','LICENSE-MIT','LICENSE-APACHE','craft-fonts-licences')
+          $files = @('pdfcraft.exe','pdfcraft-cli.exe','NanumGothic-OFL.txt','KOREAN-ATTRIBUTION.txt','ATTRIBUTION.md','Register-PdfCraft.ps1','WINDOWS-ICON-README.md','Collect-PrintDiagnostics.ps1','WINDOWS-PRINT-FIX.md','NOTICE','LICENSE-MIT','LICENSE-APACHE','craft-fonts-licences','models')
           foreach ($file in $files) {
             $source = Join-Path $root $file
             if (!(Test-Path $source)) { throw "Required package file is missing: $file" }
@@ -193,7 +193,8 @@ jobs:
           @('Extract the entire ZIP before running pdfcraft.exe.','This unsigned diagnostic preview preserves the Korean UI, fonts and Windows icons.','See TYPE3-PRINT-SAFETY.md and NATIVE-PRINT-PROBE.json for test coverage and limits.','Logs: %APPDATA%\PdfCraft\data\logs\pdfcraft.log; portable mode: PdfCraftData\logs\ beside the EXE.','Keep pdfcraft.log and rotated logs before relaunching repeatedly.','Collect-PrintDiagnostics.ps1 collects read-only Windows/printer diagnostics.','A diagnostic-portable ZIP contains compiled executables with failed or incomplete Windows checks. See BUILD-INFO.json.','Actual company-printer output and barcode scanning are unverified.') | Set-Content (Join-Path $stage 'READ-ME-FIRST.txt') -Encoding utf8
           @(
             'Extract into a NEW writable folder; close other PdfCraft instances before running pdfcraft.exe.',
-            'Keep portable.txt beside the EXE. Settings and logs stay in PdfCraftData beside it.',
+            'Keep portable.txt and the models directory beside the EXE. Settings and logs stay in PdfCraftData beside it.',
+            'Scan & OCR supports English, Korean, and Korean and English. Select the document language before recognition.',
             'Do not extract over an installed PdfCraft. Do not run Register-PdfCraft.ps1 for this separate portable test.',
             'A read-only folder can cause fallback to the normal user profile; use a writable folder.',
             'SumatraPDF is NOT bundled. Choose an independently installed SumatraPDF.exe in the Print dialog.',
@@ -208,6 +209,10 @@ jobs:
           New-Item -ItemType Directory $dist | Out-Null
           $zip = Join-Path $dist "pdfcraft-windows-x64-$($env:SOURCE_SHORT)-$kind-unsigned.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+          $extracted = Join-Path $env:RUNNER_TEMP 'pdfcraft-ocr-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extracted
+          ./packaging/windows/Test-PortableOcr.ps1 -Package $extracted -CheckGui
+          'OCR: extracted ZIP loaded models and passed English, Korean, mixed and searchable-image checks.' >> $env:GITHUB_STEP_SUMMARY
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $zip -Leaf)" | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
           "Package: $kind" >> $env:GITHUB_STEP_SUMMARY

@@ -361,6 +361,25 @@ pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Re
     place_tagged(doc, &p, tag, content, false)
 }
 
+/// Stamp an OCR layer using the licensed Korean document font and its ToUnicode map.
+pub fn stamp_with_korean_font(
+    doc: &mut Document,
+    page: usize,
+    content: impl FnOnce(&str, &pdfcraft_fonts::pdf::Metrics) -> Result<Vec<u8>, EditError>,
+) -> Result<(), EditError> {
+    let all = page_list(doc);
+    check(&[page], all.len())?;
+    let p = &all[page];
+    let mut resources = p.dict.get(b"Resources").and_then(|r| doc.dict(r)).unwrap_or_default();
+    let mut fonts = resources.get(b"Font").and_then(|f| doc.dict(f)).unwrap_or_default();
+    let (name, metrics) = pdfcraft_fonts::korean::embed(doc, &mut fonts).map_err(EditError::Invalid)?;
+    let layer = content(&name, &metrics)?;
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources)))?;
+    let p = page_list(doc).swap_remove(page);
+    place_tagged(doc, &p, "OCR", layer, false)
+}
+
 fn begin(kind: MarkKind, subtype: &str, matrix: [f64; 6]) -> String {
     format!(
         "q\n/Artifact <</Type /Pagination /Subtype /{subtype} /PCMark /{}>> BDC\n{} {} {} {} {} {} cm\n",

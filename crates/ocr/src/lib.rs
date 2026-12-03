@@ -6,11 +6,15 @@
 //! into page content: invisible text (rendering mode 3) over each word, so the page becomes a
 //! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
 //!
-//! The models read the Latin alphabet (English and other languages written without accents).
+//! The standard Ocrs models read Latin text. The Korean Portable package instead ships
+//! Tesseract with English and Korean models, selected by the document language.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod tesseract;
 
 pub use pdfcraft_fonts::helvetica_width;
 
@@ -23,8 +27,19 @@ pub const RECOGNITION_MODEL: &str = "text-recognition.rten";
 /// `€`, which made a scanned "€250" read as "E250".
 pub const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-/// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
+/// The languages the base Ocrs models read.
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
+
+#[cfg(not(target_arch = "wasm32"))]
+const KOREAN_LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("ko", "Korean"), ("ko+en", "Korean and English")];
+
+pub fn languages() -> &'static [(&'static str, &'static str)] {
+    #[cfg(not(target_arch = "wasm32"))]
+    if pdfcraft_fonts::korean::document_font().is_some() && tesseract::bundled().is_some() {
+        return KOREAN_LANGUAGES;
+    }
+    LANGUAGES
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum OcrError {
@@ -105,7 +120,7 @@ impl Line {
 
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
-    engine: ocrs::OcrEngine,
+    engine: Option<ocrs::OcrEngine>,
 }
 
 impl Ocr {
@@ -118,16 +133,47 @@ impl Ocr {
             ..Default::default()
         };
         let engine = ocrs::OcrEngine::new(params).map_err(|e| OcrError::Load("ocr engine".into(), e.to_string()))?;
-        Ok(Ocr { engine })
+        Ok(Ocr { engine: Some(engine) })
     }
 
-    /// Load the models found by [`Models::find`].
+    pub fn available() -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if tesseract::bundled().is_some() {
+            return true;
+        }
+        Models::find().is_some()
+    }
+
+    /// Honor an explicit Ocrs model override, then use the bundled engine or standard Ocrs models.
     pub fn find() -> Result<Ocr, OcrError> {
+        if let Some(models) = std::env::var_os("PDFCRAFT_MODELS").and_then(|path| Models::in_dir(Path::new(&path))) {
+            return Self::load(&models);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if tesseract::bundled().is_some() {
+            return Ok(Ocr { engine: None });
+        }
         Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+    }
+
+    pub fn recognize_language(&self, pixels: &[u8], width: u32, height: u32, language: &str) -> Result<Vec<Line>, OcrError> {
+        match language {
+            "en" => self.recognize(pixels, width, height),
+            #[cfg(not(target_arch = "wasm32"))]
+            "ko" if languages() == KOREAN_LANGUAGES => tesseract::recognize(pixels, width, height, "kor"),
+            #[cfg(not(target_arch = "wasm32"))]
+            "ko+en" if languages() == KOREAN_LANGUAGES => tesseract::recognize(pixels, width, height, "kor+eng"),
+            _ => Err(OcrError::Recognize(format!("unsupported language {language:?}"))),
+        }
     }
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.engine.is_none() {
+            return tesseract::recognize(pixels, width, height, "eng");
+        }
+        let engine = self.engine.as_ref().ok_or(OcrError::NoModels)?;
         if width == 0 || height == 0 || pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
@@ -139,10 +185,10 @@ impl Ocr {
         };
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
-        let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let found = self.engine.detect_words(&input).map_err(|e| err(&e))?;
-        let lines = self.engine.find_text_lines(&input, &found);
-        let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
+        let input = engine.prepare_input(source).map_err(|e| err(&e))?;
+        let found = engine.detect_words(&input).map_err(|e| err(&e))?;
+        let lines = engine.find_text_lines(&input, &found);
+        let read = engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
         Ok(read
             .into_iter()
@@ -215,9 +261,17 @@ fn num(v: f64) -> String {
 /// WinAnsiEncoding), each word stretched to its box so selection and search highlight the
 /// right place. Marked content `/OCR` so it can be told apart from the page's own text.
 pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
-    let mut out = b"/OCR BMC\nBT\n3 Tr\n/PCHelv 1 Tf\n".to_vec();
+    text_layer_with_font(words, "PCHelv", |text| {
+        Ok::<_, std::convert::Infallible>((helvetica_width(text, 1.0), pdfcraft_fonts::literal(&pdfcraft_fonts::win_ansi(text))))
+    })
+    .unwrap_or_else(|never| match never {})
+}
+
+/// Build the same fitted text layer with an alternate PDF font and its PDF string encoding.
+pub fn text_layer_with_font<E>(words: &[PlacedWord], font: &str, mut encode: impl FnMut(&str) -> Result<(f64, Vec<u8>), E>) -> Result<Vec<u8>, E> {
+    let mut out = format!("/OCR BMC\nBT\n3 Tr\n/{font} 1 Tf\n").into_bytes();
     for w in words {
-        let width = helvetica_width(&w.text, 1.0);
+        let (width, encoded) = encode(&w.text)?;
         let height = w.up[0].hypot(w.up[1]);
         if width <= 0.0 || height <= 0.0 {
             continue;
@@ -232,11 +286,11 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
         let nums: Vec<String> = m.iter().map(|v| num(*v)).collect();
         out.extend_from_slice(nums.join(" ").as_bytes());
         out.extend_from_slice(b" Tm ");
-        out.extend(pdfcraft_fonts::literal(&pdfcraft_fonts::win_ansi(&w.text)));
+        out.extend(encoded);
         out.extend_from_slice(b" Tj\n");
     }
     out.extend_from_slice(b"ET\nEMC\n");
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

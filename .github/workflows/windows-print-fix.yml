@@ -270,6 +270,7 @@ jobs:
             target/x86_64-pc-windows-msvc/release/LICENSE-MIT
             target/x86_64-pc-windows-msvc/release/LICENSE-APACHE
             target/x86_64-pc-windows-msvc/release/craft-fonts-licences/**
+            target/x86_64-pc-windows-msvc/release/models/**
           if-no-files-found: error
       - name: Publish print-fix diagnostic preview download
         if: ${{ !cancelled() && steps.korean_build.outcome == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/fix/windows-print-crash' }}
@@ -279,7 +280,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:GITHUB_WORKSPACE 'target/x86_64-pc-windows-msvc/release'
-          $files = @('pdfcraft.exe','pdfcraft-cli.exe','NanumGothic-OFL.txt','KOREAN-ATTRIBUTION.txt','ATTRIBUTION.md','Register-PdfCraft.ps1','WINDOWS-ICON-README.md','Collect-PrintDiagnostics.ps1','WINDOWS-PRINT-FIX.md','NATIVE-PRINT-PROBE.json','NOTICE','LICENSE-MIT','LICENSE-APACHE','craft-fonts-licences') | ForEach-Object { Join-Path $root $_ }
+          $files = @('pdfcraft.exe','pdfcraft-cli.exe','NanumGothic-OFL.txt','KOREAN-ATTRIBUTION.txt','ATTRIBUTION.md','Register-PdfCraft.ps1','WINDOWS-ICON-README.md','Collect-PrintDiagnostics.ps1','WINDOWS-PRINT-FIX.md','NATIVE-PRINT-PROBE.json','NOTICE','LICENSE-MIT','LICENSE-APACHE','craft-fonts-licences','models') | ForEach-Object { Join-Path $root $_ }
           $zip = Join-Path $env:RUNNER_TEMP 'pdfcraft-0.8.0-windows-x64-korean-ui-print-fix-unsigned.zip'
           Compress-Archive -Path $files -DestinationPath $zip
           $notes = Join-Path $env:RUNNER_TEMP 'print-preview-notes.md'

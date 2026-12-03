@@ -345,13 +345,24 @@ fn fetch_verified(url: &str, path: &Path, sha256: &str) -> Result<()> {
 /// where the app and tests look for them. Each comes with its licence (`<file>.LICENCE.txt`), and
 /// `ATTRIBUTION.txt` credits them all, so the release packages can ship the directory as it is.
 pub fn models(args: &[String]) -> Result<()> {
+    fetch_models(args, "model")
+}
+
+pub fn korean_models(args: &[String]) -> Result<()> {
+    if args.len() != 1 {
+        bail!("usage: cargo xtask korean-ocr-models <tessdata directory>");
+    }
+    fetch_models(args, "korean-ocr-model")
+}
+
+fn fetch_models(args: &[String], kind: &str) -> Result<()> {
     let root = root();
     let m = load(&root)?;
     let dir = args.first().map(PathBuf::from).unwrap_or_else(|| root.join("assets/models"));
-    for p in fetch_all(&m, &dir, "model")? {
+    for p in fetch_all(&m, &dir, kind)? {
         println!("models: {}", p.display());
     }
-    std::fs::write(dir.join("ATTRIBUTION.txt"), models_attribution(&m))?;
+    std::fs::write(dir.join("ATTRIBUTION.txt"), models_attribution(&m, kind))?;
     Ok(())
 }
 
@@ -407,9 +418,9 @@ pub fn korean_fonts(args: &[String]) -> Result<()> {
 }
 
 /// The credits shipped beside the models (their licences require attribution).
-fn models_attribution(m: &Manifest) -> String {
+fn models_attribution(m: &Manifest, kind: &str) -> String {
     let mut s = String::from("PdfCraft's text recognition (Scan & OCR) uses these models, unmodified.\n");
-    for f in m.fetched.iter().filter(|f| f.kind == "model") {
+    for f in m.fetched.iter().filter(|f| f.kind == kind) {
         let _ = write!(
             s,
             "\n{}\n  {}\n  by {}\n  from {}\n  licence: {} ({}; full text in {}.LICENCE.txt)\n",
@@ -493,7 +504,7 @@ mod tests {
     #[test]
     fn models_attribution_credits_every_model() {
         let m = load(&root()).unwrap();
-        let text = models_attribution(&m);
+        let text = models_attribution(&m, "model");
         let models: Vec<_> = m.fetched.iter().filter(|f| f.kind == "model").collect();
         assert!(!models.is_empty());
         for f in models {

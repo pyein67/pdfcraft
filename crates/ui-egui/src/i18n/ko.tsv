@@ -2595,3 +2595,5 @@ certificate	SHA-256 digest	SHA-256 다이제스트
 @plural	{n} file|{n} files	파일 {n}개
 @plural	{n} comment|{n} comments	주석 {n}개
 @plural	{n} result|{n} results	결과 {n}개
+	Korean	한국어
+	Korean and English	한국어 및 영어

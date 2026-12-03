@@ -2306,7 +2306,20 @@ fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> 
         }
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
-            pdfcraft_edit::stamp(doc, *page, "OCR", pdfcraft_ocr::text_layer(words))?;
+            if words.iter().any(|w| pdfcraft_fonts::first_non_win_ansi(&w.text).is_some()) {
+                pdfcraft_edit::stamp_with_korean_font(doc, *page, |font, metrics| {
+                    pdfcraft_ocr::text_layer_with_font(words, font, |text| {
+                        let text = pdfcraft_fonts::korean::compose(text);
+                        let bytes = metrics.encode(&text).ok_or_else(|| {
+                            pdfcraft_edit::EditError::Invalid(format!("the Korean OCR font cannot encode {text:?}"))
+                        })?;
+                        let width = metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code)).sum();
+                        Ok((width, pdfcraft_fonts::literal(&bytes)))
+                    })
+                })?;
+            } else {
+                pdfcraft_edit::stamp(doc, *page, "OCR", pdfcraft_ocr::text_layer(words))?;
+            }
         }
         Edit::EditPageImage { page, index, change } => {
             let img = pdfcraft_edit::page_images(doc, *page)?
