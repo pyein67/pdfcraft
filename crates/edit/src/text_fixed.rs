@@ -88,8 +88,11 @@ fn insert_text(
 ) -> Result<(), EditError> {
     let (values, ops) = pen;
     let leading = if state.leading > 0.0 { state.leading } else { state.size * 1.2 };
+    let multiline = insert.contains('\n');
     for (row, text) in insert.split('\n').enumerate() {
-        flush_show(values, ops);
+        if multiline {
+            flush_show(values, ops);
+        }
         if row > 0 {
             ops.push(Op::new("Ts", vec![Object::Real(state.rise - leading * row as f64)]));
         }
@@ -117,13 +120,15 @@ fn insert_text(
         if !cursor.is_finite() {
             return Err(invalid("the inserted text advance cannot be preserved"));
         }
-        // Keep the painted run's bounds independent of the return-to-anchor advance.
-        flush_show(values, ops);
+        // Give new rows their painted bounds, without splitting same-row spaces from their glyph run.
+        if multiline {
+            flush_show(values, ops);
+        }
         if cursor != 0.0 {
             values.push(Object::Real(-cursor));
         }
     }
-    if insert.contains('\n') {
+    if multiline {
         flush_show(values, ops);
         ops.push(Op::new("Ts", vec![Object::Real(state.rise)]));
     }
