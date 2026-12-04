@@ -565,6 +565,7 @@ impl Automation {
                     size: a.opt_num("size")?,
                     width: a.opt_num("width")?,
                     resource: a.opt_str("font_resource")?.map(str::to_owned),
+                    fixed_positions: a.opt_bool("fixed_positions")?.unwrap_or(false),
                     ranges: parse_style_ranges(a.get("ranges"))?,
                     ..Default::default()
                 };
@@ -589,6 +590,7 @@ impl Automation {
                 let block = self.doc(&a)?.text_blocks(page)[k as usize - 1].clone();
                 let text = a.opt_str("text")?.map(str::to_owned).unwrap_or(block.text);
                 let mut style = pdfcraft_engine::BlockStyle {
+                    fixed_positions: a.opt_bool("fixed_positions")?.unwrap_or(false),
                     ranges: parse_style_ranges(a.get("ranges"))?,
                     resource: a.opt_str("font_resource")?.map(str::to_owned),
                     bold: a.opt_bool("bold")?,

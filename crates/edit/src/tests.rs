@@ -3494,3 +3494,52 @@ fn deletion_preserves_different_text_even_when_its_box_matches() {
     assert_eq!(after[0].text, "B");
     assert_eq!(after[0].rect, lines[1].rect);
 }
+
+#[test]
+fn position_fixed_deletes_only_the_selected_glyphs_in_positioned_shows() {
+    // A moderate TJ column advance followed by padding keeps price and amount in one edit block.
+    let original = text_page(
+        "0.5 w 70 690 300 25 re S
+         BT /F1 12 Tf 1 0 0 1 72 700 Tm 0.4 Tc 0.3 Tw 90 Tz
+         [(  12,345) -2500 (    $12,345)] TJ 0 23 Td (Next row) Tj ET",
+    );
+    let block = text::text_blocks(&original, 0).unwrap().into_iter().find(|b| b.editor_text.contains('$')).unwrap();
+    assert_eq!(block.lines.len(), 1);
+    let mut doc = original.clone();
+    let range = block.editor_text.find("12,345").unwrap();
+    let mut draft = block.editor_text.clone();
+    draft.replace_range(range..range + "12,345".len(), "");
+    let style = text::BlockStyle { fixed_positions: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let saved = reopen(&doc);
+    let streams = String::from_utf8(page_content_bytes(&saved, 0)).unwrap();
+    assert!(streams.contains("0.5 w 70 690 300 25 re S"), "{streams}");
+    assert!(streams.contains("0 23 Td (Next row) Tj"), "{streams}");
+    assert!(streams.contains("-2500"), "{streams}");
+    let after = text::text_lines(&saved, 0).unwrap();
+    assert_eq!(after[0].text.matches("12,345").count(), 1);
+    assert!(after[0].text.contains("$12,345"));
+}
+
+#[test]
+fn position_fixed_handles_adjacent_shows_and_preserves_explicit_spaces() {
+    let mut doc = text_page("BT /F1 12 Tf 70 700 Td (ABC) Tj [(DEF) -40 (G)] TJ 0 -45 Td (Second) Tj ET");
+    let original = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    assert_eq!(original, "ABCDEFG");
+    let style = text::BlockStyle {
+        fixed_positions: true,
+        source_chars: Some(vec![Some(0), None, None, Some(2), Some(3), Some(4), Some(5), Some(6)]),
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some("A  CDEFG"), &style).unwrap();
+    let after = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(after[0].text.contains("A  C"), "{}", after[0].text);
+    assert!(after.iter().any(|line| line.text == "Second" && (line.origin_baseline() - 655.0).abs() < 1e-6));
+}
+
+#[test]
+fn reflow_keeps_intentional_spaces_within_available_width() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A B) Tj ET");
+    text::rewrite_block(&mut doc, 0, 0, Some("A    B"), &text::BlockStyle { width: Some(120.0), ..Default::default() }).unwrap();
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, "A    B");
+}

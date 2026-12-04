@@ -1,6 +1,6 @@
 //! Edit a PDF ▸ Edit text & images: boxes around the paragraphs and images already on the page.
-//! Click a paragraph to edit it in place (⌘Enter or clicking away applies and rewraps it to the
-//! box, Esc cancels); drag it to move it, or drag the handle on its left or right edge to rewrap
+//! Click a paragraph to edit it in place (⌘Enter or clicking away applies the selected editing
+//! mode, Esc cancels); drag it to move it, or drag the handle on its left or right edge to rewrap
 //! it to a new width. Click an image to select it: drag to move, drag a corner to resize (keeping
 //! its proportions), right-click for rotate, flip, replace, save and delete; Delete removes it.
 
@@ -106,6 +106,9 @@ pub struct LineEditor {
     pub block: usize,
     pub text: String,
     original: String,
+    pub(crate) fixed_positions: bool,
+    source_chars: Vec<Option<usize>>,
+    tracked_text: String,
     rect: Rect,
     /// The original PDF rectangle, in user space. It is converted again each frame so the editor
     /// stays attached while the page is zoomed, scrolled, or rotated.
@@ -171,6 +174,11 @@ pub(crate) fn extras_panel(ui: &mut egui::Ui, e: &mut Extras) -> bool {
 }
 
 impl LineEditor {
+    fn reset_source_chars(&mut self) {
+        self.source_chars = self.text.char_indices().map(|(byte, _)| Some(byte)).collect();
+        self.tracked_text.clone_from(&self.text);
+    }
+
     pub(crate) fn has_changes(&self) -> bool {
         self.text != self.original || self.look != self.look0 || self.extras != self.extras0
     }
@@ -189,6 +197,8 @@ impl LineEditor {
     pub fn style(&self) -> pdfcraft_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
         let mut style = pdfcraft_engine::BlockStyle {
+            fixed_positions: self.fixed_positions,
+            source_chars: (self.fixed_positions && self.text != self.original && self.text == self.tracked_text).then(|| self.source_chars.clone()),
             resource: self.font_resource.clone(),
             family: (l.family != o.family || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (l.size != o.size).then_some(l.size),
@@ -231,6 +241,7 @@ impl LineEditor {
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
         self.original = self.text.clone();
+        self.reset_source_chars();
         self.focus = true;
     }
 
@@ -241,6 +252,7 @@ impl LineEditor {
         self.source = Some((block.clone(), lines));
         self.text = block.editor_text.clone();
         self.original = self.text.clone();
+        self.reset_source_chars();
     }
 }
 
@@ -738,7 +750,10 @@ pub(crate) fn page_input(
             page,
             block: hit,
             text: text.clone(),
+            source_chars: text.char_indices().map(|(byte, _)| Some(byte)).collect(),
+            tracked_text: text.clone(),
             original: text,
+            fixed_positions: true,
             rect: boxes[hit],
             source_rect: l.rect.map(|v| v as f32),
             multiline: l.rows.len() > 1,
@@ -1010,7 +1025,13 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo, e
             let visible = Rect::from_min_size(ed.rect.min, measured.rect.size().max(egui::vec2(1.0, 1.0)));
             // Unsupported source programs use an interface fallback whose glyph advances
             // can differ from the PDF's. Keep every visible row inside the growing frame.
-            let live = draft_rect.map_or(visible, |bounds| bounds.union(visible));
+            let source_faces = ed.source.as_ref().is_some_and(|(block, lines)| {
+                block.lines.iter().all(|index| lines.get(*index).is_some_and(|line| ed.fonts.contains_key(&line.font)))
+            });
+            let live = draft_rect.map_or(visible, |bounds| {
+                // When the editor uses the source faces, the fixed PDF bounds determine the frame.
+                if ed.fixed_positions && source_faces { bounds } else { bounds.union(visible) }
+            });
             ui.painter().rect_stroke(live.expand(2.0), CornerRadius::ZERO, Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
             // White, unless the text is too pale to read on white (white text from a coloured
             // banner, #913): then a dark box, with a caret that shows on it.
@@ -1029,7 +1050,11 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo, e
                 let snapshot = ed.clone();
                 let mut layouter =
                     |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| editor_galley(ui, &snapshot, text.as_str(), scale, wrap_width);
-                let output = egui::TextEdit::multiline(&mut ed.text)
+                if ed.text != ed.tracked_text {
+                    ed.source_chars = pdfcraft_engine::fixed_source_chars(&ed.original, &ed.text);
+                }
+                let mut buffer = PositionedBuffer { text: &mut ed.text, origins: &mut ed.source_chars, original: &ed.original };
+                let output = egui::TextEdit::multiline(&mut buffer)
                     .id(editor_id)
                     .font(font.clone())
                     .margin(egui::Margin::ZERO)
@@ -1039,6 +1064,7 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo, e
                     .desired_width(width)
                     .desired_rows(rows)
                     .show(ui);
+                ed.tracked_text.clone_from(&ed.text);
                 if let Some(cursor) = output.cursor_range {
                     let selected = cursor.as_sorted_char_range();
                     let byte = |index| ed.text.char_indices().nth(index).map_or(ed.text.len(), |(at, _)| at);
@@ -1072,14 +1098,54 @@ pub(crate) fn overlay(ctx: &egui::Context, view: &mut DocView, info: &DocInfo, e
     None
 }
 
+/// Keep the identities of equal-looking characters when the editor deletes or inserts a range.
+struct PositionedBuffer<'a> {
+    text: &'a mut String,
+    origins: &'a mut Vec<Option<usize>>,
+    original: &'a str,
+}
+
+impl egui::TextBuffer for PositionedBuffer<'_> {
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<PositionedBuffer<'static>>()
+    }
+
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.text
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let at = at.0.min(self.origins.len());
+        let count = egui::TextBuffer::insert_text(self.text, text, egui::text::CharIndex(at));
+        self.origins.splice(at..at, std::iter::repeat_n(None, count));
+        count
+    }
+
+    fn delete_char_range(&mut self, range: std::ops::Range<egui::text::CharIndex>) {
+        let start = range.start.0.min(self.origins.len());
+        let end = range.end.0.min(self.origins.len());
+        if start < end {
+            self.origins.drain(start..end);
+            egui::TextBuffer::delete_char_range(self.text, egui::text::CharIndex(start)..egui::text::CharIndex(end));
+        }
+    }
+
+    fn replace_with(&mut self, text: &str) {
+        // Egui's inline undo restores an entire string. Recover its source associations.
+        *self.origins = pdfcraft_engine::fixed_source_chars(self.original, text);
+        self.text.clear();
+        self.text.push_str(text);
+    }
+}
+
 fn draft_edit(editor: LineEditor) -> Option<Edit> {
     let style = editor.style();
-    (editor.text != editor.original || style != pdfcraft_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
-        page: editor.page,
-        block: editor.block,
-        text: editor.text,
-        style,
-    })
+    (editor.text != editor.original || style != pdfcraft_engine::BlockStyle { fixed_positions: editor.fixed_positions, ..Default::default() })
+        .then_some(Edit::EditTextBlock { page: editor.page, block: editor.block, text: editor.text, style })
 }
 
 /// Caret colour that stays visible on a field filled with `fill`: black on light fills, white on dark ones.
@@ -1091,6 +1157,19 @@ pub(crate) fn caret_color_on(fill: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positioned_buffer_preserves_the_identity_of_repeated_text() {
+        use egui::{TextBuffer, text::CharIndex};
+        let original = "12 12";
+        let mut text = original.to_owned();
+        let mut origins = (0..text.len()).map(Some).collect();
+        let mut buffer = PositionedBuffer { text: &mut text, origins: &mut origins, original };
+        buffer.delete_char_range(CharIndex(0)..CharIndex(3));
+        buffer.insert_text("  ", CharIndex(0));
+        assert_eq!(text, "  12");
+        assert_eq!(origins, [None, None, Some(3), Some(4)]);
+    }
 
     #[test]
     fn text_background_is_cached_without_editing_and_released_on_cancel() {
@@ -1107,6 +1186,9 @@ mod tests {
             page: 0,
             block: 0,
             text: block.text.clone(),
+            source_chars: Vec::new(),
+            tracked_text: String::new(),
+            fixed_positions: false,
             original: block.text.clone(),
             rect: Rect::NOTHING,
             source_rect: block.rect.map(|v| v as f32),

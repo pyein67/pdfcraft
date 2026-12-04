@@ -349,6 +349,18 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     {
         let mut ed = ed;
         let mut changed = false;
+        let mut fixed = ed.fixed_positions;
+        egui::ComboBox::from_id_salt("text-edit-mode")
+            .selected_text(if fixed { tl!("Position-fixed editing") } else { tl!("Reflow text editing") })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut fixed, true, tl!("Position-fixed editing"));
+                ui.selectable_value(&mut fixed, false, tl!("Reflow text editing"));
+            });
+        ed.fixed_positions = fixed;
+        if let Some(editor) = &mut app.views[i].line_editor {
+            editor.fixed_positions = fixed;
+        }
+
         let font_choices = app.session.get(app.views[i].id).map(|d| d.text_editor_fonts(ed.page)).unwrap_or_default();
         egui::ComboBox::from_id_salt("document-font-resource")
             .selected_text(

@@ -5,6 +5,14 @@ source rows and mixed styles. Embedded TrueType and OpenType/CFF faces are used 
 source font programs, colour, size and baseline anchors stay intact. A textless preview
 prevents a second copy underneath. The frame shows the live extent as text grows or shrinks.
 
+Use the editing mode menu under **Format text**. **Position-fixed editing** is the desktop
+default. For plain edits to horizontal text with readable source glyphs, a deletion leaves its
+PDF cursor advance in place and surviving glyphs keep their coordinates. Inserted text starts
+at the edit position and can overlap a following glyph when it exceeds the available space.
+Choose **Reflow text editing** to let the paragraph lay out again, or to use font substitution
+when the source font lacks the characters you want to insert. The CLI's paragraph operations
+`text_edit` and `text_edit_layout` accept `fixed_positions: true` for position-fixed edits.
+
 A subset font contains only some of the original face's glyphs. A new character cannot be
 reconstructed from a glyph the PDF does not contain. **Load font…** imports an openly licensed,
 embeddable standalone `.ttf` or `.otf` face. **Installed fonts…** discovers eligible user-installed

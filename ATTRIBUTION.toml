@@ -3401,7 +3401,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Korean UI strings compiled into the existing localization registry"
-sha256 = "674060eea401834ce92aa192fc5551c7d46b78d68281416dfe6610037c883f58"
+sha256 = "b91b2efef4e79a03b4b2345e1b2101acb7f723e3e1300752858fbb98254bc1f6"
 
 [[asset]]
 path = "assets/app-icon/korean/pdfcraft-pdf-icon.ico"

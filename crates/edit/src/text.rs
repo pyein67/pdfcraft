@@ -20,8 +20,11 @@ use pdfcraft_fonts::{CraftFont, GlyphError, japanese_glyph_from};
 
 use crate::EditError;
 
+#[path = "text_fixed.rs"]
+mod fixed;
 #[path = "text_regions.rs"]
 mod regions;
+pub use fixed::fixed_source_chars;
 use regions::{group_blocks, rewrite_styled_block};
 
 /// One line of existing text.
@@ -1757,6 +1760,10 @@ pub fn replace_block(doc: &mut Document, page: usize, block: usize, text: &str) 
 /// Formatting for a rewritten paragraph (`None` keeps the paragraph's own).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
+    /// Keep unedited glyphs in place for a plain text edit.
+    pub fixed_positions: bool,
+    /// Original UTF-8 byte offsets for the draft characters which came from the source.
+    pub source_chars: Option<Vec<Option<usize>>>,
     /// Disjoint UTF-8 ranges in the replacement, each preserving unspecified source style.
     pub ranges: Vec<RangeStyle>,
     /// Explicit page font resource (from register_text_font or the page font inventory).
@@ -1840,7 +1847,8 @@ pub(crate) fn rewrite_block_with_limit(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    if text == Some("") && *style == BlockStyle::default() {
+    let plain = BlockStyle { fixed_positions: style.fixed_positions, source_chars: style.source_chars.clone(), ..Default::default() };
+    if text == Some("") && *style == plain {
         clear_block(doc, page, block)?;
         return Ok(LineEdit { substituted: None });
     }
@@ -1853,7 +1861,15 @@ pub(crate) fn rewrite_block_with_limit(
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     if let Some(draft) = text
-        && *style == BlockStyle::default()
+        && style.fixed_positions
+        && *style == plain
+        && !b.invisible
+        && fixed::rewrite(doc, &p, &b, &lines, &fonts_res, draft, style.source_chars.as_deref())?
+    {
+        return Ok(LineEdit { substituted: None });
+    }
+    if let Some(draft) = text
+        && *style == plain
         && members.len() == 1
         && !first.actual_text
         && !first.visual_order
@@ -1900,6 +1916,9 @@ pub(crate) fn rewrite_block_with_limit(
             || style.resource.is_some()
             || (text.is_some_and(|draft| {
                 draft.contains('\n')
+                    || draft.contains("  ")
+                    || draft.starts_with(' ')
+                    || draft.ends_with(' ')
                     || pdfcraft_fonts::source_shaping::required(draft)
                     || !pdfcraft_fonts::embedding::matching_faces(&b.base_font).is_empty()
             }) || registered_face

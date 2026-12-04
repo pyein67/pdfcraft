@@ -4244,3 +4244,20 @@ fn inline_text_enter_inserts_a_line_and_escape_discards_the_draft() {
     assert!(h.state().views[0].line_editor.is_none());
     assert_eq!(texts_of(h.state(), 0), ["Page 1"]);
 }
+
+#[test]
+fn korean_editor_defaults_to_position_fixed_and_can_select_reflow() {
+    let mut h = harness(1, |app| app.set_option("language", "ko").unwrap());
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(0).expect("page on screen");
+    click_at(&mut h, egui::pos2(page.left() + 0.2 * page.width(), page.top() + (142.0 / 300.0) * page.height()));
+    h.run_steps(3);
+    assert!(h.state().views[0].line_editor.as_ref().unwrap().style().fixed_positions);
+    h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("위치 고정 편집")).unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("일반 텍스트 편집").click();
+    h.run_steps(3);
+    assert!(!h.state().views[0].line_editor.as_ref().unwrap().style().fixed_positions);
+    assert!(!dirty(&h));
+}

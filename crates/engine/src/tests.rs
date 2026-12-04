@@ -4539,3 +4539,87 @@ fn external_print_snapshot_preserves_bytes_and_unsaved_edit_without_mark_saved()
     let other = reopened.open("snapshot.pdf", None, bytes, None).unwrap();
     assert_eq!(reopened.get(other).unwrap().info.pages[0].rotation, 90);
 }
+
+#[test]
+fn position_fixed_invoice_reopens_with_identical_surviving_glyphs_and_pixels() {
+    use pdfcraft_cos::{Dict, Document as Cos, ObjRef, Object, SaveOptions, Stream, write_incremental};
+    use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
+
+    // A synthetic table row with short TJ gaps, encoded spaces, and following relative text.
+    let mut cos = Cos::open(Arc::new(fixture(1))).unwrap();
+    let row = b"0.5 w 15 145 170 18 re S
+        BT /F1 10 Tf 1 0 0 1 20 150 Tm 0.1 Tc
+        [(   14,250) -2500 (    $14,250)] TJ 0 -20 Td (Reference) Tj ET";
+    let stream = cos.add(Object::Stream(Stream::from_raw(Dict::new(), row.to_vec())));
+    cos.update_dict(ObjRef::new(4, 0), |page| page.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+    let original = Arc::new(write_incremental(&cos, &SaveOptions::default()).unwrap());
+    let scan = |bytes, kind| {
+        let mut renderer = PageRenderer::new(bytes, Default::default());
+        let page = renderer.render(RenderRequest { page: 0, scale: 2.0, kind, ..Default::default() });
+        assert!(page.error.is_none(), "{:?}", page.error);
+        page
+    };
+    let before_text = scan(original.clone(), RequestKind::Text).text.unwrap();
+    let before_image = scan(original.clone(), RequestKind::Pixels);
+    let mut session = Session::new();
+    let id = session.open("synthetic-table.pdf", None, original.clone(), None).unwrap();
+    let blocks = session.get(id).unwrap().text_blocks(0);
+    let (block, source) = blocks.iter().enumerate().find(|(_, b)| b.editor_text.contains("$14,250")).unwrap();
+    let start = source.editor_text.find("14,250").unwrap();
+    let removed = start..start + "14,250".len();
+    let mut draft = source.editor_text.clone();
+    draft.replace_range(removed.clone(), "");
+    let source_chars = source.editor_text.char_indices().filter_map(|(i, _)| (!removed.contains(&i)).then_some(Some(i))).collect();
+    session
+        .apply(
+            id,
+            Edit::EditTextBlock {
+                page: 0,
+                block,
+                text: draft,
+                style: BlockStyle { fixed_positions: true, source_chars: Some(source_chars), ..Default::default() },
+            },
+        )
+        .unwrap();
+    let bytes = session.save_bytes(id).unwrap();
+    let reopened = session.open("reopened.pdf", None, bytes.clone(), None).unwrap();
+    assert!(session.get(reopened).unwrap().text_blocks(0).iter().any(|b| b.editor_text.contains("$14,250")));
+    let after_text = scan(bytes.clone(), RequestKind::Text).text.unwrap();
+    let after_image = scan(bytes, RequestKind::Pixels);
+    assert_eq!((before_image.width, before_image.height), (after_image.width, after_image.height));
+
+    let glyphs = &before_text.glyphs;
+    let price_at = glyphs.windows(6).position(|w| w.iter().map(|g| g.text.as_str()).collect::<String>() == "14,250").unwrap();
+    let price = price_at..price_at + 6;
+    let mut remaining: Vec<_> =
+        glyphs.iter().enumerate().filter_map(|(i, g)| (!price.contains(&i) && !g.text.trim().is_empty()).then_some(g)).collect();
+    let mut visible: Vec<_> = after_text.glyphs.iter().filter(|g| !g.text.trim().is_empty()).collect();
+    // Reading-order grouping may change when a visual column is erased. Compare glyph geometry.
+    let by_position = |a: &&pdfcraft_render::text::TextGlyph, b: &&pdfcraft_render::text::TextGlyph| {
+        a.text.cmp(&b.text).then_with(|| a.rect[1].total_cmp(&b.rect[1])).then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+    };
+    remaining.sort_by(by_position);
+    visible.sort_by(by_position);
+    assert_eq!(remaining.len(), visible.len());
+    for (a, b) in remaining.into_iter().zip(visible) {
+        assert_eq!(a.text, b.text);
+        assert!(a.quad.iter().flatten().zip(b.quad.iter().flatten()).all(|(x, y)| (x - y).abs() < 0.001), "{a:?} moved: {b:?}");
+    }
+    let mut changed = 0;
+    for (i, (a, b)) in before_image.rgba.chunks_exact(4).zip(after_image.rgba.chunks_exact(4)).enumerate() {
+        if a == b {
+            continue;
+        }
+        changed += 1;
+        let x = (i % before_image.width as usize) as f32;
+        let y = (i / before_image.width as usize) as f32;
+        assert!(
+            glyphs[price.clone()].iter().any(|g| {
+                let [l, t, r, b] = g.rect.map(|v| v * 2.0);
+                x >= l - 2.0 && x <= r + 2.0 && y >= t - 2.0 && y <= b + 2.0
+            }),
+            "pixel changed outside the removed price at {x}, {y}"
+        );
+    }
+    assert!(changed > 0, "the original price must actually disappear");
+}

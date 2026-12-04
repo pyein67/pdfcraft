@@ -230,7 +230,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:CRAFT_FONTS_DIR = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'craft-fonts-korean'
           cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-engine --lib external_print_snapshot *>&1 | Tee-Object -FilePath sumatra-snapshot-test.log
-          if ($LASTEXITCODE) { throw 'Edited snapshot regression failed.' }
+          $snapshotExit = $LASTEXITCODE
+          cargo +1.95.0 test --locked --profile low-disk --target x86_64-pc-windows-msvc -p pdfcraft-engine --lib position_fixed_invoice *>&1 | Tee-Object -FilePath positioned-text-test.log
+          if ($snapshotExit -or $LASTEXITCODE) { throw 'Snapshot or positioned-text regression failed.' }
 
       - name: Probe native vector and isolated image printing
         id: probe
@@ -344,6 +346,7 @@ jobs:
             edit-and-print-library-tests.log
             print-probe.log
             sumatra-snapshot-test.log
+            positioned-text-test.log
             portable-stage.log
             portable-ocr.log
             portable-package.log
